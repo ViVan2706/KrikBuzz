@@ -55,6 +55,23 @@ async def get_current_user(
     return user
 
 
+async def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User | None:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials)
+        user_id = uuid.UUID(str(payload["sub"]))
+    except (jwt.PyJWTError, ValueError):
+        return None
+    user = await db.get(User, user_id)
+    if user is None or not user.is_active:
+        return None
+    return user
+
+
 def require_roles(*roles: str) -> Callable[..., Coroutine[Any, Any, User]]:
     """Enforce server-side RBAC for protected endpoints."""
 

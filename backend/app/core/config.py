@@ -43,9 +43,17 @@ class Settings(BaseSettings):
 
     # Groq & Push
     groq_api_key: str = ""
+    groq_model: str = "llama-3.1-8b-instant"
+    groq_moderation_model: str = "llama-3.1-8b-instant"
+    groq_timeout_seconds: float = 8.0
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = "mailto:admin@krikbuzz.dev"
+
+    # Simulator
+    simulator_enabled: bool = True
+    simulator_interval_seconds: float = 3.0
+    demo_overs_limit: int = 5
 
     # Seed defaults
     seed_admin_email: str = "admin@krikbuzz.dev"

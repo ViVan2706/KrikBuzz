@@ -124,17 +124,19 @@ async def test_rbac_enforcement_for_admin_routes(client: AsyncClient) -> None:
     )
     assert fan_logs.status_code == 403
 
-    # Admin -> passes RBAC guard (audit logs 200, simulate stub 501)
+    # Admin -> passes RBAC guard (audit logs 200, simulate 200 on demo match)
     admin_login = await client.post(
         "/api/auth/login",
         json={"email": settings.seed_admin_email, "password": settings.seed_admin_password},
     )
     admin_token = admin_login.json()["token"]
     admin_sim = await client.post(
-        f"/api/matches/{match_id}/simulate",
+        "/api/matches/demo-live-t20/simulate",
         headers={"Authorization": f"Bearer {admin_token}"},
+        json={"action": "ball", "runs_batter": 4},
     )
-    assert admin_sim.status_code == 501
+    assert admin_sim.status_code == 200
+    assert admin_sim.json()["emitted_balls"][0]["runs_batter"] == 4
 
     admin_logs = await client.get(
         "/api/admin/audit-logs",
@@ -142,7 +144,7 @@ async def test_rbac_enforcement_for_admin_routes(client: AsyncClient) -> None:
     )
     assert admin_logs.status_code == 200
     actions = [row["action"] for row in admin_logs.json()]
-    assert "admin.simulate_requested" in actions
+    assert "admin.simulate" in actions
 
 
 @pytest.mark.asyncio
