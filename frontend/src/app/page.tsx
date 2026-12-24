@@ -159,7 +159,7 @@ export default function MatchLobbyPage() {
                       </span>
                       {match.is_demo && (
                         <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                          Always-Live Demo
+                          {match.slug === "cwc-2023-final" ? "2023 Final Feed" : "Live Feed"}
                         </span>
                       )}
                     </div>

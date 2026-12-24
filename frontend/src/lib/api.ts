@@ -186,6 +186,7 @@ export const api = {
     matchId: string,
     payload: {
       action: "ball" | "next_over" | "end_innings" | "reset_demo" | "pause" | "resume";
+      seq?: number;
       runs_batter?: number;
       extras_type?: "wide" | "noball" | "bye" | "legbye";
       extras_runs?: number;

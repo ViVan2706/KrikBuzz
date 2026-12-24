@@ -4,23 +4,34 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.models import Match
+from app.models import Innings, Match
+from app.services import feed_sync
 from app.services.scorecard import ingest_ball
 
 
 @pytest.mark.asyncio
-async def test_list_matches_and_balls_since_seq(client: AsyncClient) -> None:
+async def test_list_matches_and_balls_since_seq(
+    client: AsyncClient, db_session: AsyncSession, fake_redis
+) -> None:
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    assert cwc is not None
+    cwc_id = cwc.id
+
+    for runs in (4, 0, 6):
+        await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=runs)
+    await ingest_ball(
+        db_session, fake_redis, match_id=cwc_id, extras_type="wide", extras_runs=1
+    )
+
     matches_resp = await client.get("/api/matches")
     assert matches_resp.status_code == 200
     matches = matches_resp.json()
-    assert len(matches) >= 1
-    demo = next(m for m in matches if m["slug"] == "demo-live-t20")
+    demo = next(m for m in matches if m["slug"] == "cwc-2023-final")
     assert demo["is_demo"] is True
     assert demo["score"]["runs"] == 11
     assert demo["score"]["overs"] == "0.3"
     assert demo["score"]["latest_seq"] == 4
 
-    # All balls since=2 -> strictly 3, 4 in ascending seq order
     balls_resp = await client.get(f"/api/matches/{demo['id']}/balls?since=2")
     assert balls_resp.status_code == 200
     balls = balls_resp.json()["balls"]
@@ -31,25 +42,32 @@ async def test_list_matches_and_balls_since_seq(client: AsyncClient) -> None:
 async def test_deterministic_scorecard_overs_extras_and_idempotency(
     client: AsyncClient, db_session: AsyncSession, fake_redis
 ) -> None:
-    demo = await db_session.scalar(select(Match).where(Match.slug == "demo-live-t20"))
-    assert demo is not None
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    assert cwc is not None
+    cwc_id = cwc.id
 
-    # Seed has 3 legal balls + 1 wide (seq 1..4, 11 runs).
-    # Add 3 more legal balls + 1 noball -> should reach 1.0 over cleanly!
+    await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=4)
+    await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=0)
+    await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=6)
+    await ingest_ball(
+        db_session, fake_redis, match_id=cwc_id, extras_type="wide", extras_runs=1
+    )
+
+    # 3 more legal balls + 1 noball -> reaches 1.0 over cleanly
     await ingest_ball(
         db_session,
         fake_redis,
-        match_id=demo.id,
+        match_id=cwc_id,
         runs_batter=2,
         extras_type="noball",
         extras_runs=1,
     )
-    await ingest_ball(db_session, fake_redis, match_id=demo.id, runs_batter=1)
-    await ingest_ball(db_session, fake_redis, match_id=demo.id, runs_batter=0)
+    await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=1)
+    await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=0)
     await ingest_ball(
         db_session,
         fake_redis,
-        match_id=demo.id,
+        match_id=cwc_id,
         runs_batter=0,
         is_wicket=True,
         wicket_kind="bowled",
@@ -59,17 +77,16 @@ async def test_deterministic_scorecard_overs_extras_and_idempotency(
     dup = await ingest_ball(
         db_session,
         fake_redis,
-        match_id=demo.id,
+        match_id=cwc_id,
         runs_batter=6,
         expected_seq=5,
     )
     assert dup.seq == 5
     assert dup.runs_batter == 2
 
-    detail_resp = await client.get(f"/api/matches/{demo.id}")
+    detail_resp = await client.get(f"/api/matches/{cwc_id}")
     assert detail_resp.status_code == 200
     inn1 = detail_resp.json()["innings"][0]
-    # Runs: 11 (seed) + (2+1 nb) + 1 + 0 + 0 = 15; legal balls = 6 => overs "1.0"
     assert inn1["total_runs"] == 15
     assert inn1["legal_balls"] == 6
     assert inn1["overs"] == "1.0"
@@ -89,29 +106,143 @@ async def test_admin_simulate_actions_next_over_pause_and_reset(client: AsyncCli
     headers = {"Authorization": f"Bearer {login.json()['token']}"}
 
     pause_resp = await client.post(
-        "/api/matches/demo-live-t20/simulate",
+        "/api/matches/cwc-2023-final/simulate",
         headers=headers,
         json={"action": "pause"},
     )
     assert pause_resp.status_code == 200
 
-    detail = (await client.get("/api/matches/demo-live-t20")).json()
+    detail = (await client.get("/api/matches/cwc-2023-final")).json()
     assert detail["simulator_paused"] is True
 
     next_over_resp = await client.post(
-        "/api/matches/demo-live-t20/simulate",
+        "/api/matches/cwc-2023-final/simulate",
         headers=headers,
         json={"action": "next_over"},
     )
     assert next_over_resp.status_code == 200
-    assert len(next_over_resp.json()["emitted_balls"]) >= 3
+    assert len(next_over_resp.json()["emitted_balls"]) >= 6
 
     reset_resp = await client.post(
-        "/api/matches/demo-live-t20/simulate",
+        "/api/matches/cwc-2023-final/simulate",
         headers=headers,
         json={"action": "reset_demo"},
     )
     assert reset_resp.status_code == 200
 
-    balls_after_reset = (await client.get("/api/matches/demo-live-t20/balls?since=0")).json()
+    balls_after_reset = (await client.get("/api/matches/cwc-2023-final/balls?since=0")).json()
     assert balls_after_reset["balls"] == []
+
+
+@pytest.mark.asyncio
+async def test_external_cwc23_feed_sync_innings_transition_and_reset(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    fake_redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(
+        settings, "feed_api_base_url", "https://cwcfinal23simulatorapi.onrender.com"
+    )
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    assert cwc is not None
+
+    batches = [
+        {
+            "current_seq": 2,
+            "total_balls": 569,
+            "balls": [
+                {
+                    "seq": 1,
+                    "innings_number": 1,
+                    "batting_team": "India",
+                    "bowling_team": "Australia",
+                    "over_number": 1,
+                    "ball_in_over": 1,
+                    "legal_ball": True,
+                    "striker": "RG Sharma",
+                    "non_striker": "Shubman Gill",
+                    "bowler": "MA Starc",
+                    "runs_batter": 4,
+                    "extras_type": None,
+                    "extras_runs": 0,
+                    "is_wicket": False,
+                    "wicket_kind": None,
+                    "dismissed_player": None,
+                },
+                {
+                    "seq": 2,
+                    "innings_number": 1,
+                    "batting_team": "India",
+                    "bowling_team": "Australia",
+                    "over_number": 1,
+                    "ball_in_over": 2,
+                    "legal_ball": True,
+                    "striker": "RG Sharma",
+                    "non_striker": "Shubman Gill",
+                    "bowler": "MA Starc",
+                    "runs_batter": 0,
+                    "extras_type": None,
+                    "extras_runs": 0,
+                    "is_wicket": True,
+                    "wicket_kind": "caught",
+                    "dismissed_player": "RG Sharma",
+                },
+            ],
+        },
+        # Next tick jumps to innings 2 start (seq=3) to test innings transition
+        {
+            "current_seq": 3,
+            "total_balls": 569,
+            "balls": [
+                {
+                    "seq": 3,
+                    "innings_number": 2,
+                    "batting_team": "Australia",
+                    "bowling_team": "India",
+                    "over_number": 1,
+                    "ball_in_over": 1,
+                    "legal_ball": True,
+                    "striker": "DA Warner",
+                    "non_striker": "TM Head",
+                    "bowler": "JJ Bumrah",
+                    "runs_batter": 4,
+                    "extras_type": None,
+                    "extras_runs": 0,
+                    "is_wicket": False,
+                    "wicket_kind": None,
+                    "dismissed_player": None,
+                }
+            ],
+        },
+        # Remote looped back to seq=0 -> must reset locally
+        {"current_seq": 0, "total_balls": 569, "balls": []},
+        {"current_seq": 0, "total_balls": 569, "balls": []},
+    ]
+
+    async def _fake_fetch(_base_url: str, *, since: int, timeout_seconds: float = 30.0):
+        return batches.pop(0)
+
+    monkeypatch.setattr(feed_sync, "fetch_external_balls_since", _fake_fetch)
+
+    synced1 = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
+    assert [b.seq for b in synced1] == [1, 2]
+    assert synced1[0].striker == "RG Sharma"
+    assert synced1[1].is_wicket is True
+
+    synced2 = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
+    assert len(synced2) == 1
+    assert synced2[0].innings_number == 2
+    assert synced2[0].striker == "DA Warner"
+
+    inn2 = await db_session.scalar(
+        select(Innings).where(Innings.match_id == cwc.id, Innings.innings_number == 2)
+    )
+    assert inn2 is not None and inn2.target_runs == 5
+
+    # Wrap-around reset check
+    synced3 = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
+    assert synced3 == []
+    balls_after = (await client.get("/api/matches/cwc-2023-final/balls?since=0")).json()["balls"]
+    assert balls_after == []

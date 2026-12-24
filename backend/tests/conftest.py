@@ -135,6 +135,7 @@ def fake_redis() -> FakeRedis:
 def ws_app(db_session: AsyncSession, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "feed_api_base_url", "")
     app = create_app()
     app.state.redis = fake_redis
     app.state.ws_hub = MatchWebSocketHub()

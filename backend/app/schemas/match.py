@@ -134,6 +134,7 @@ class MatchDetailResponse(BaseModel):
 
 class SimulateRequest(BaseModel):
     action: Literal["ball", "next_over", "end_innings", "reset_demo", "pause", "resume"] = "ball"
+    seq: int | None = Field(default=None, ge=0, le=1000)
     runs_batter: int | None = Field(default=None, ge=0, le=6)
     extras_type: Literal["wide", "noball", "bye", "legbye"] | None = None
     extras_runs: int = Field(default=0, ge=0, le=6)

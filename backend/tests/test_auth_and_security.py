@@ -131,7 +131,7 @@ async def test_rbac_enforcement_for_admin_routes(client: AsyncClient) -> None:
     )
     admin_token = admin_login.json()["token"]
     admin_sim = await client.post(
-        "/api/matches/demo-live-t20/simulate",
+        "/api/matches/cwc-2023-final/simulate",
         headers={"Authorization": f"Bearer {admin_token}"},
         json={"action": "ball", "runs_batter": 4},
     )

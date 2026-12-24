@@ -7,11 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
-from app.models import Ball, Innings, Match, User
+from app.models import Innings, Match, User
 
 
 async def seed_database(db: AsyncSession) -> None:
-    """Idempotently seed demo admin, demo fan, and the always-live demo match."""
+    """Idempotently seed demo admin, demo fan, and the 2023 CWC Final live match."""
     settings = get_settings()
 
     # Seed admin user
@@ -42,13 +42,13 @@ async def seed_database(db: AsyncSession) -> None:
             )
         )
 
-    # Seed always-live demo match
-    demo_match = await db.scalar(select(Match).where(Match.slug == "demo-live-t20"))
-    if demo_match is None:
-        demo_match = Match(
-            slug="demo-live-t20",
-            title="India vs Australia - Always-Live Demo Match",
-            format="T5",
+    # Seed 2023 ICC Cricket World Cup Final (populated from external CWC23 feed API)
+    cwc_match = await db.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    if cwc_match is None:
+        cwc_match = Match(
+            slug="cwc-2023-final",
+            title="ICC Cricket World Cup 2023 Final — India vs Australia",
+            format="ODI",
             team_a="India",
             team_b="Australia",
             status="live",
@@ -57,87 +57,21 @@ async def seed_database(db: AsyncSession) -> None:
             current_innings=1,
             started_at=datetime.now(UTC),
         )
-        db.add(demo_match)
+        db.add(cwc_match)
         await db.flush()
 
         db.add(
             Innings(
-                match_id=demo_match.id,
+                match_id=cwc_match.id,
                 innings_number=1,
                 batting_team="India",
                 bowling_team="Australia",
-                total_runs=11,
+                total_runs=0,
                 wickets=0,
-                legal_balls=3,
-                extras_wides=1,
+                legal_balls=0,
                 status="in_progress",
             )
         )
-
-        initial_balls = [
-            Ball(
-                match_id=demo_match.id,
-                innings_number=1,
-                seq=1,
-                over_number=1,
-                ball_in_over=1,
-                legal_ball=True,
-                striker="R. Sharma",
-                non_striker="V. Kohli",
-                bowler="M. Starc",
-                runs_batter=4,
-                extras_runs=0,
-                is_wicket=False,
-                commentary="Crisp cover drive through the gap for four!",
-            ),
-            Ball(
-                match_id=demo_match.id,
-                innings_number=1,
-                seq=2,
-                over_number=1,
-                ball_in_over=2,
-                legal_ball=True,
-                striker="R. Sharma",
-                non_striker="V. Kohli",
-                bowler="M. Starc",
-                runs_batter=0,
-                extras_runs=0,
-                is_wicket=False,
-                commentary="Good length on off stump, solidly defended.",
-            ),
-            Ball(
-                match_id=demo_match.id,
-                innings_number=1,
-                seq=3,
-                over_number=1,
-                ball_in_over=3,
-                legal_ball=True,
-                striker="R. Sharma",
-                non_striker="V. Kohli",
-                bowler="M. Starc",
-                runs_batter=6,
-                extras_runs=0,
-                is_wicket=False,
-                commentary="Picked up off the pads and launched over square leg for six!",
-            ),
-            Ball(
-                match_id=demo_match.id,
-                innings_number=1,
-                seq=4,
-                over_number=1,
-                ball_in_over=3,
-                legal_ball=False,
-                striker="R. Sharma",
-                non_striker="V. Kohli",
-                bowler="M. Starc",
-                runs_batter=0,
-                extras_type="wide",
-                extras_runs=1,
-                is_wicket=False,
-                commentary="Slips down leg side, called wide.",
-            ),
-        ]
-        db.add_all(initial_balls)
 
     await db.commit()
 

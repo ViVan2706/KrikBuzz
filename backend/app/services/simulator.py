@@ -9,12 +9,13 @@ from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.redis import distributed_lock
 from app.models import Match
+from app.services.feed_sync import sync_match_from_external_api
 from app.services.scorecard import ingest_ball, reset_demo_match
 from app.services.ws_hub import CommentaryWorker
 
 logger = logging.getLogger(__name__)
 
-# Weighted realistic T20/T5 ball outcome generator
+# Fallback weighted generator used only when FEED_API_BASE_URL is unset
 _OUTCOMES: list[tuple[dict, float]] = [
     ({"runs_batter": 0, "extras_type": None, "extras_runs": 0, "is_wicket": False}, 0.28),
     ({"runs_batter": 1, "extras_type": None, "extras_runs": 0, "is_wicket": False}, 0.31),
@@ -57,14 +58,20 @@ async def run_demo_simulator_loop(
     redis: Redis,
     commentary_worker: CommentaryWorker,
 ) -> None:
-    """Background loop ticking all active demo matches at least once every 3 seconds."""
+    """Background leader loop syncing from FEED_API_BASE_URL (or fallback generator)."""
     settings = get_settings()
-    interval = max(0.5, settings.simulator_interval_seconds)
+    has_external_feed = bool(settings.feed_api_base_url.strip())
+    interval = max(
+        0.5,
+        settings.feed_sync_interval_seconds
+        if has_external_feed
+        else settings.simulator_interval_seconds,
+    )
 
     while True:
         try:
             async with distributed_lock(
-                redis, "demo_simulator_leader", ttl_seconds=max(5, int(interval * 2))
+                redis, "demo_simulator_leader", ttl_seconds=max(10, int(interval * 3))
             ) as is_leader:
                 if is_leader:
                     async with AsyncSessionLocal() as db:
@@ -75,8 +82,17 @@ async def run_demo_simulator_loop(
                         for demo_match in demo_matches:
                             if await redis.get(f"sim:paused:{demo_match.id}"):
                                 continue
+
+                            if has_external_feed:
+                                await sync_match_from_external_api(
+                                    db,
+                                    redis,
+                                    demo_match,
+                                    commentary_worker=commentary_worker,
+                                )
+                                continue
+
                             if demo_match.status == "completed":
-                                # Wait one tick so fans see the final score & summary before looping
                                 cooldown_key = f"sim:reset_wait:{demo_match.id}"
                                 if await redis.get(cooldown_key) is None:
                                     await redis.set(cooldown_key, "1", ex=30)
@@ -97,6 +113,6 @@ async def run_demo_simulator_loop(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Demo simulator tick error: %s", exc)
+            logger.warning("Demo feed/simulator tick error: %s", exc)
 
         await asyncio.sleep(interval)

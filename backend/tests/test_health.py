@@ -31,15 +31,17 @@ async def test_readiness_endpoint(client: AsyncClient) -> None:
 async def test_seed_data_present_and_idempotent(db_session: AsyncSession) -> None:
     admin = await db_session.scalar(select(User).where(User.email == "admin@krikbuzz.dev"))
     fan = await db_session.scalar(select(User).where(User.email == "fan@krikbuzz.dev"))
-    demo_match = await db_session.scalar(select(Match).where(Match.slug == "demo-live-t20"))
+    cwc_match = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
 
     assert admin is not None and admin.role == "admin"
     assert fan is not None and fan.role == "fan"
-    assert demo_match is not None and demo_match.is_demo is True
+    assert cwc_match is not None and cwc_match.is_demo is True
+    assert cwc_match.format == "ODI"
+    assert cwc_match.overs_limit == 50
 
     balls = (
         await db_session.scalars(
-            select(Ball).where(Ball.match_id == demo_match.id).order_by(Ball.seq)
+            select(Ball).where(Ball.match_id == cwc_match.id).order_by(Ball.seq)
         )
     ).all()
-    assert [b.seq for b in balls] == [1, 2, 3, 4]
+    assert balls == []

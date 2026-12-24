@@ -23,7 +23,7 @@ async def test_push_subscribe_unsubscribe_and_wicket_dispatch(
     assert key_resp.status_code == 200
     assert key_resp.json() == {"public_key": "test-public-key", "enabled": True}
 
-    demo = await db_session.scalar(select(Match).where(Match.slug == "demo-live-t20"))
+    demo = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
     assert demo is not None
 
     sub_resp = await client.post(

@@ -674,8 +674,29 @@ async def ingest_ball(
         commentary=None,
     )
     db.add(ball)
+    return await _finalize_ball_ingestion(
+        db,
+        redis,
+        match=match,
+        innings_row=innings_row,
+        innings_balls=innings_balls,
+        ball=ball,
+        commentary_worker=commentary_worker,
+        quiet=False,
+    )
 
-    # Update innings counters deterministically
+
+async def _finalize_ball_ingestion(
+    db: AsyncSession,
+    redis: Redis,
+    *,
+    match: Match,
+    innings_row: Innings,
+    innings_balls: list[Ball],
+    ball: Ball,
+    commentary_worker: CommentaryWorker | None,
+    quiet: bool = False,
+) -> Ball:
     updated_balls = [*innings_balls, ball]
     card_after = compute_innings_scorecard(innings_row, updated_balls)
     innings_row.total_runs = card_after.total_runs
@@ -686,7 +707,7 @@ async def ingest_ball(
     innings_row.extras_byes = card_after.extras.byes
     innings_row.extras_legbyes = card_after.extras.legbyes
 
-    over_completed = legal_ball and (card_after.legal_balls % 6 == 0)
+    over_completed = ball.legal_ball and (card_after.legal_balls % 6 == 0)
     innings_ended = (
         card_after.wickets >= 10
         or card_after.legal_balls >= match.overs_limit * 6
@@ -724,7 +745,7 @@ async def ingest_ball(
     except IntegrityError:
         await db.rollback()
         existing = await db.scalar(
-            select(Ball).where(Ball.match_id == match.id, Ball.seq == next_seq)
+            select(Ball).where(Ball.match_id == match.id, Ball.seq == ball.seq)
         )
         if existing is not None:
             return existing
@@ -732,6 +753,42 @@ async def ingest_ball(
 
     await db.refresh(ball)
     await redis.delete(f"match:snapshot:{match.id}")
+
+    if over_completed or innings_ended:
+        lb_event = await score_over_predictions(
+            db,
+            redis,
+            match_id=match.id,
+            innings_number=innings_row.innings_number,
+            over_number=ball.over_number,
+        )
+        if lb_event is not None and not quiet:
+            await publish_match_event(redis, match.id, lb_event)
+
+    if innings_ended:
+        summary = await _ensure_innings_summary(
+            db,
+            redis,
+            match=match,
+            innings_row=innings_row,
+            innings_balls=updated_balls,
+        )
+        if summary is not None and not quiet:
+            await publish_match_event(
+                redis,
+                match.id,
+                {
+                    "type": "innings_summary",
+                    "match_id": str(match.id),
+                    "innings_number": summary.innings_number,
+                    "summary_text": summary.summary_text,
+                    "highlights": summary.highlights,
+                    "model_name": summary.model_name,
+                },
+            )
+
+    if quiet:
+        return ball
 
     ball_out = BallOut.model_validate(ball)
     await publish_match_event(
@@ -775,40 +832,7 @@ async def ingest_ball(
         if get_settings().app_env != "test":
             asyncio.create_task(send_wicket_push_notifications(match.id, wicket_payload))
 
-    if over_completed or innings_ended:
-        lb_event = await score_over_predictions(
-            db,
-            redis,
-            match_id=match.id,
-            innings_number=innings_row.innings_number,
-            over_number=over_number,
-        )
-        if lb_event is not None:
-            await publish_match_event(redis, match.id, lb_event)
-
-    if innings_ended:
-        summary = await _ensure_innings_summary(
-            db,
-            redis,
-            match=match,
-            innings_row=innings_row,
-            innings_balls=updated_balls,
-        )
-        if summary is not None:
-            await publish_match_event(
-                redis,
-                match.id,
-                {
-                    "type": "innings_summary",
-                    "match_id": str(match.id),
-                    "innings_number": summary.innings_number,
-                    "summary_text": summary.summary_text,
-                    "highlights": summary.highlights,
-                    "model_name": summary.model_name,
-                },
-            )
-
-    if commentary_worker is not None:
+    if commentary_worker is not None and ball.commentary is None:
         commentary_worker.enqueue(
             {
                 "match_id": str(match.id),
@@ -832,6 +856,96 @@ async def ingest_ball(
         )
 
     return ball
+
+
+async def ingest_external_ball(
+    db: AsyncSession,
+    redis: Redis,
+    *,
+    match_id: uuid.UUID,
+    ball_payload: dict[str, Any],
+    commentary_worker: CommentaryWorker | None = None,
+    quiet: bool = False,
+) -> Ball:
+    """Ingest a verified delivery from the external CWC23 feed API idempotently."""
+    seq = int(ball_payload["seq"])
+    existing_ball = await db.scalar(
+        select(Ball).where(Ball.match_id == match_id, Ball.seq == seq)
+    )
+    if existing_ball is not None:
+        return existing_ball
+
+    match = await db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found")
+
+    inn_num = int(ball_payload["innings_number"])
+    innings_row = await db.scalar(
+        select(Innings).where(Innings.match_id == match.id, Innings.innings_number == inn_num)
+    )
+    if innings_row is None:
+        prev_inn = await db.scalar(
+            select(Innings).where(
+                Innings.match_id == match.id, Innings.innings_number == inn_num - 1
+            )
+        )
+        target = (prev_inn.total_runs + 1) if prev_inn is not None else None
+        if prev_inn is not None and prev_inn.status != "completed":
+            prev_inn.status = "completed"
+        innings_row = Innings(
+            match_id=match.id,
+            innings_number=inn_num,
+            batting_team=str(ball_payload["batting_team"]),
+            bowling_team=str(ball_payload["bowling_team"]),
+            target_runs=target,
+            status="in_progress",
+        )
+        db.add(innings_row)
+        await db.flush()
+    match.current_innings = inn_num
+
+    innings_balls = (
+        await db.scalars(
+            select(Ball)
+            .where(Ball.match_id == match.id, Ball.innings_number == inn_num)
+            .order_by(Ball.seq)
+        )
+    ).all()
+
+    ball_data = {
+        "over_number": int(ball_payload["over_number"]),
+        "ball_in_over": int(ball_payload["ball_in_over"]),
+        "legal_ball": bool(ball_payload["legal_ball"]),
+        "striker": str(ball_payload["striker"]),
+        "non_striker": str(ball_payload["non_striker"]),
+        "bowler": str(ball_payload["bowler"]),
+        "runs_batter": int(ball_payload.get("runs_batter", 0)),
+        "extras_type": ball_payload.get("extras_type"),
+        "extras_runs": int(ball_payload.get("extras_runs", 0)),
+        "is_wicket": bool(ball_payload.get("is_wicket", False)),
+        "wicket_kind": ball_payload.get("wicket_kind"),
+        "dismissed_player": ball_payload.get("dismissed_player"),
+    }
+
+    commentary = groq_ai._deterministic_ball_commentary(ball_data) if quiet else None
+    ball = Ball(
+        match_id=match.id,
+        innings_number=inn_num,
+        seq=seq,
+        commentary=commentary,
+        **ball_data,
+    )
+    db.add(ball)
+    return await _finalize_ball_ingestion(
+        db,
+        redis,
+        match=match,
+        innings_row=innings_row,
+        innings_balls=innings_balls,
+        ball=ball,
+        commentary_worker=commentary_worker,
+        quiet=quiet,
+    )
 
 
 async def reset_demo_match(

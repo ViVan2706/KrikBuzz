@@ -57,7 +57,16 @@ export function AdminControlsBar({
           onClick={() => void runAction({ action: "ball" })}
           className="rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
         >
-          Random Ball
+          Step +1 Ball
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void runAction({ action: "next_over" })}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+        >
+          <FastForward className="h-3 w-3" />
+          Step +6 Balls
         </button>
         <button
           type="button"
@@ -96,20 +105,11 @@ export function AdminControlsBar({
         <button
           type="button"
           disabled={busy}
-          onClick={() => void runAction({ action: "next_over" })}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-        >
-          <FastForward className="h-3 w-3" />
-          Next Over
-        </button>
-        <button
-          type="button"
-          disabled={busy}
           onClick={() => void runAction({ action: "end_innings" })}
           className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
         >
           <Flag className="h-3 w-3" />
-          End Innings
+          AUS Chase (#307)
         </button>
         <button
           type="button"
@@ -124,11 +124,11 @@ export function AdminControlsBar({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void runAction({ action: "reset_demo" })}
+            onClick={() => void runAction({ action: "reset_demo", seq: 0 })}
             className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset Demo
+            Reset (#0)
           </button>
         )}
       </div>

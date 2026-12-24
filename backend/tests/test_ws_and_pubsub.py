@@ -3,12 +3,15 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.testclient import TestClient
 
 from app.core.config import get_settings
 from app.core.database import Base, get_db
 from app.main import create_app
+from app.models import Match
+from app.services.scorecard import ingest_ball
 from app.services.seed import seed_database
 from app.services.ws_hub import (
     SLOW_CLIENT_SENTINEL,
@@ -31,12 +34,17 @@ def test_websocket_replay_since_seq_via_testclient(
         maker = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False)
         async with maker() as s:
             await seed_database(s)
+            cwc = await s.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+            assert cwc is not None
+            for r in (4, 0, 6, 1):
+                await ingest_ball(s, fake_redis, match_id=cwc.id, runs_batter=r)
         await eng.dispose()
 
     asyncio.run(_init_db())
 
     settings = get_settings()
     monkeypatch.setattr(settings, "app_env", "test")
+    monkeypatch.setattr(settings, "feed_api_base_url", "")
     app = create_app()
     app.state.redis = fake_redis
     app.state.ws_hub = MatchWebSocketHub()
@@ -51,7 +59,7 @@ def test_websocket_replay_since_seq_via_testclient(
     app.dependency_overrides[get_db] = _override_db
 
     with TestClient(app) as tc:
-        with tc.websocket_connect("/ws?matchId=demo-live-t20&since=2") as ws:
+        with tc.websocket_connect("/ws?matchId=cwc-2023-final&since=2") as ws:
             snap = json.loads(ws.receive_text())
             assert snap["type"] == "snapshot"
 
@@ -103,16 +111,13 @@ def test_slow_client_isolation_does_not_block_fast_client() -> None:
     slow_q = hub.register("m1")
     fast_q = hub.register("m1")
 
-    # Fill slow_q beyond capacity while draining fast_q
     hub.broadcast_local("m1", json.dumps({"seq": 1}))
     hub.broadcast_local("m1", json.dumps({"seq": 2}))
     assert json.loads(fast_q.get_nowait())["seq"] == 1
     assert json.loads(fast_q.get_nowait())["seq"] == 2
 
-    # Next broadcast overflows slow_q -> slow_q is evicted, fast_q still receives seq 3
     hub.broadcast_local("m1", json.dumps({"seq": 3}))
     assert json.loads(fast_q.get_nowait())["seq"] == 3
-    # Slow client queue received sentinel & was removed from hub
     items = []
     while not slow_q.empty():
         items.append(slow_q.get_nowait())

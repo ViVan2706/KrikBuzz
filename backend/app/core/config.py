@@ -50,10 +50,12 @@ class Settings(BaseSettings):
     vapid_private_key: str = ""
     vapid_subject: str = "mailto:admin@krikbuzz.dev"
 
-    # Simulator
+    # Simulator & External Live Feed API
     simulator_enabled: bool = True
     simulator_interval_seconds: float = 3.0
-    demo_overs_limit: int = 5
+    demo_overs_limit: int = 50
+    feed_api_base_url: str = "https://cwcfinal23simulatorapi.onrender.com"
+    feed_sync_interval_seconds: float = 3.0
 
     # Seed defaults
     seed_admin_email: str = "admin@krikbuzz.dev"

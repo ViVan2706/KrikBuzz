@@ -4,6 +4,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_client_ip, get_current_user, rate_limit, require_roles
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.redis import check_rate_limit, get_redis
 from app.models import Ball, ChatMessage, Innings, Match, Prediction, User
@@ -24,6 +25,7 @@ from app.schemas.match import (
 )
 from app.services import groq_ai, predictions, scorecard
 from app.services.audit import write_audit_log
+from app.services.feed_sync import post_external_simulator, sync_match_from_external_api
 from app.services.simulator import pick_random_ball_outcome
 from app.services.ws_hub import publish_match_event
 
@@ -81,10 +83,68 @@ async def simulate_match_event(
 ) -> SimulateResponse:
     match = await scorecard.resolve_match(db, match_id)
     commentary_worker = getattr(request.app.state, "commentary_worker", None)
+    settings = get_settings()
+    feed_url = settings.feed_api_base_url.strip()
     emitted: list[BallOut] = []
     message = "Simulation applied"
 
-    if payload.action == "pause":
+    # When connected to the external CWC23 feed API and no local custom ball override is specified,
+    # forward simulator controls to the external feed and sync immediately.
+    has_custom_override = (
+        payload.runs_batter is not None
+        or payload.extras_type is not None
+        or payload.is_wicket
+    )
+    if match.is_demo and feed_url and not has_custom_override:
+        if payload.action == "pause":
+            await post_external_simulator(feed_url, path="/api/simulator/pause")
+            await redis.set(f"sim:paused:{match.id}", "1")
+            message = "External CWC23 feed paused"
+        elif payload.action == "resume":
+            await post_external_simulator(feed_url, path="/api/simulator/resume")
+            await redis.delete(f"sim:paused:{match.id}")
+            message = "External CWC23 feed resumed"
+        elif payload.action == "reset_demo":
+            target_seq = payload.seq if payload.seq is not None else 0
+            await post_external_simulator(
+                feed_url, path="/api/simulator/reset", payload={"seq": target_seq}
+            )
+            await scorecard.reset_demo_match(db, redis, match)
+            synced = await sync_match_from_external_api(
+                db, redis, match, commentary_worker=commentary_worker
+            )
+            emitted = [BallOut.model_validate(b) for b in synced]
+            message = f"External CWC23 feed reset to seq={target_seq}"
+        elif payload.action == "ball":
+            await post_external_simulator(
+                feed_url, path="/api/simulator/step", payload={"count": 1}
+            )
+            synced = await sync_match_from_external_api(
+                db, redis, match, commentary_worker=commentary_worker
+            )
+            emitted = [BallOut.model_validate(b) for b in synced]
+            message = f"Synced {len(emitted)} ball(s) from CWC23 feed"
+        elif payload.action == "next_over":
+            await post_external_simulator(
+                feed_url, path="/api/simulator/step", payload={"count": 6}
+            )
+            synced = await sync_match_from_external_api(
+                db, redis, match, commentary_worker=commentary_worker
+            )
+            emitted = [BallOut.model_validate(b) for b in synced]
+            message = f"Stepped & synced {len(emitted)} deliveries from CWC23 feed"
+        elif payload.action == "end_innings":
+            # Jump directly to start of Australia's chase (seq 307 = end of India's 240/10)
+            await post_external_simulator(
+                feed_url, path="/api/simulator/reset", payload={"seq": 307}
+            )
+            await scorecard.reset_demo_match(db, redis, match)
+            synced = await sync_match_from_external_api(
+                db, redis, match, commentary_worker=commentary_worker
+            )
+            emitted = [BallOut.model_validate(b) for b in synced]
+            message = "Synced end of India innings (240/10, seq=307)"
+    elif payload.action == "pause":
         await redis.set(f"sim:paused:{match.id}", "1")
         message = "Simulator paused"
     elif payload.action == "resume":
@@ -94,7 +154,7 @@ async def simulate_match_event(
         await scorecard.reset_demo_match(db, redis, match)
         message = "Demo match reset"
     elif payload.action == "ball":
-        if payload.runs_batter is not None or payload.extras_type is not None or payload.is_wicket:
+        if has_custom_override:
             kwargs = {
                 "runs_batter": payload.runs_batter or 0,
                 "extras_type": payload.extras_type,
@@ -160,7 +220,6 @@ async def simulate_match_event(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Active innings already ended",
             )
-        # Force innings end via remaining wickets up to 10
         while True:
             refreshed_inn = await db.scalar(
                 select(Innings).where(
