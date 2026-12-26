@@ -126,3 +126,32 @@ def test_slow_client_isolation_does_not_block_fast_client() -> None:
         items.append(slow_q.get_nowait())
     assert SLOW_CLIENT_SENTINEL in items
     assert hub.client_count("m1") == 1
+
+
+@pytest.mark.asyncio
+async def test_50_concurrent_ws_clients_fanout_under_1s(fake_redis) -> None:
+    """Verify 50 concurrent subscribers receive a broadcast ball via Redis Pub/Sub in < 1s."""
+    hub = MatchWebSocketHub()
+    listener_task = asyncio.create_task(run_redis_pubsub_listener(fake_redis, hub))
+    await asyncio.sleep(0.05)
+
+    queues = [hub.register("match-50") for _ in range(50)]
+    try:
+        t0 = asyncio.get_running_loop().time()
+        await publish_match_event(
+            fake_redis,
+            "match-50",
+            {"type": "ball", "seq": 99, "runs_batter": 4},
+        )
+
+        async def _recv(q: asyncio.Queue[str]) -> dict:
+            raw = await asyncio.wait_for(q.get(), timeout=1.0)
+            return json.loads(raw)
+
+        results = await asyncio.gather(*(_recv(q) for q in queues))
+        elapsed = asyncio.get_running_loop().time() - t0
+        assert elapsed < 1.0
+        assert all(item["type"] == "ball" and item["seq"] == 99 for item in results)
+    finally:
+        listener_task.cancel()
+        await asyncio.gather(listener_task, return_exceptions=True)

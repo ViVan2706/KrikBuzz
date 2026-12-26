@@ -21,6 +21,9 @@ def create_engine(database_url: str | None = None) -> AsyncEngine:
     kwargs: dict = {"echo": False, "pool_pre_ping": True}
     if url.startswith("sqlite"):
         kwargs.pop("pool_pre_ping", None)
+    else:
+        kwargs["pool_size"] = 20
+        kwargs["max_overflow"] = 20
     return create_async_engine(url, **kwargs)
 
 
