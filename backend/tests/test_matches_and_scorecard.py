@@ -246,3 +246,13 @@ async def test_external_cwc23_feed_sync_innings_transition_and_reset(
     assert synced3 == []
     balls_after = (await client.get("/api/matches/cwc-2023-final/balls?since=0")).json()["balls"]
     assert balls_after == []
+
+    # Network outage sets feed_online=False on match list/detail
+    async def _failing_fetch(_base_url: str, *, since: int, timeout_seconds: float = 15.0):
+        raise ConnectionError("Internet disconnected")
+
+    monkeypatch.setattr(feed_sync, "fetch_external_balls_since", _failing_fetch)
+    offline_synced = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
+    assert offline_synced == []
+    detail_offline = (await client.get("/api/matches/cwc-2023-final")).json()
+    assert detail_offline["match"]["feed_online"] is False

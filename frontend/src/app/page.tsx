@@ -8,21 +8,36 @@ import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
 import { loadMatchesSnapshot, saveMatchesSnapshot } from "@/lib/offline-store";
 import type { MatchListItem } from "@/lib/types";
+import { useNetworkOnline } from "@/lib/use-network-online";
 import { badgeStyleForToken } from "@/lib/utils";
 
 export default function MatchLobbyPage() {
+  const networkOnline = useNetworkOnline();
   const [matches, setMatches] = useState<MatchListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [isOffline, setIsOffline] = useState(false);
+  const [fetchOffline, setFetchOffline] = useState(false);
   const [cachedAt, setCachedAt] = useState<number | null>(null);
+  const isOffline = !networkOnline || fetchOffline;
 
   const loadMatches = useCallback(async () => {
     setError(null);
+    if (!networkOnline) {
+      setFetchOffline(true);
+      const cached = loadMatchesSnapshot();
+      if (cached && cached.matches.length > 0) {
+        setMatches(cached.matches);
+        setCachedAt(cached.savedAt);
+      }
+      setLoading(false);
+      return;
+    }
+
     try {
       const data = await api.listMatches();
       setMatches(data);
-      setIsOffline(false);
+      const anyFeedDown = data.some((m) => m.is_demo && m.feed_online === false);
+      setFetchOffline(anyFeedDown);
       setCachedAt(null);
       saveMatchesSnapshot(data);
     } catch {
@@ -30,32 +45,26 @@ export default function MatchLobbyPage() {
       if (cached && cached.matches.length > 0) {
         setMatches(cached.matches);
         setCachedAt(cached.savedAt);
-        setIsOffline(true);
+        setFetchOffline(true);
       } else {
         setError("Could not load matches. Check your backend connection and retry.");
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [networkOnline]);
 
   useEffect(() => {
     void loadMatches();
     const timer = window.setInterval(() => {
-      if (navigator.onLine) {
+      if (networkOnline) {
         void loadMatches();
       }
-    }, 8000);
-    const handleOnline = () => void loadMatches();
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
+    }, 5000);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
     };
-  }, [loadMatches]);
+  }, [loadMatches, networkOnline]);
 
   return (
     <div className="min-h-screen bg-[#090d16]">

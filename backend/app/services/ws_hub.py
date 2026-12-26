@@ -32,7 +32,7 @@ async def publish_match_event(
 class MatchWebSocketHub:
     """In-process WebSocket fan-out registry with bounded queues for slow-client isolation."""
 
-    def __init__(self, max_queue_size: int = 256) -> None:
+    def __init__(self, max_queue_size: int = 1024) -> None:
         self._max_queue_size = max_queue_size
         self._clients: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
 

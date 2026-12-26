@@ -44,10 +44,10 @@ export function TopBar({ connectionState }: TopBarProps) {
                       : "border-slate-700 bg-slate-800/70 text-slate-300"
                 }`}
               >
-                {connectionState === "offline" ? (
-                  <WifiOff className="h-3 w-3" />
-                ) : (
+                {connectionState === "live" ? (
                   <Wifi className="h-3 w-3" />
+                ) : (
+                  <WifiOff className="h-3 w-3" />
                 )}
                 <span className="hidden sm:inline">
                   {connectionState === "live"

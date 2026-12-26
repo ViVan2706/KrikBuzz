@@ -71,7 +71,7 @@ async def run_demo_simulator_loop(
     while True:
         try:
             async with distributed_lock(
-                redis, "demo_simulator_leader", ttl_seconds=max(10, int(interval * 3))
+                redis, "demo_simulator_leader", ttl_seconds=max(60, int(interval * 10))
             ) as is_leader:
                 if is_leader:
                     async with AsyncSessionLocal() as db:

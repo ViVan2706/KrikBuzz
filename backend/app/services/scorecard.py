@@ -267,7 +267,9 @@ def compute_innings_scorecard(innings_row: Innings, balls: list[Ball]) -> Inning
     )
 
 
-async def build_match_summary_item(db: AsyncSession, match: Match) -> MatchListItem:
+async def build_match_summary_item(
+    db: AsyncSession, match: Match, *, redis: Redis | None = None
+) -> MatchListItem:
     innings_row = await db.scalar(
         select(Innings).where(
             Innings.match_id == match.id,
@@ -306,6 +308,12 @@ async def build_match_summary_item(db: AsyncSession, match: Match) -> MatchListI
             latest_seq=latest_seq,
         )
 
+    feed_online = True
+    if redis is not None and match.is_demo and get_settings().feed_api_base_url.strip():
+        flag = await redis.get(f"feed:online:{match.id}")
+        if flag == "0":
+            feed_online = False
+
     return MatchListItem(
         id=match.id,
         slug=match.slug,
@@ -318,6 +326,7 @@ async def build_match_summary_item(db: AsyncSession, match: Match) -> MatchListI
         overs_limit=match.overs_limit,
         current_innings=match.current_innings,
         started_at=match.started_at,
+        feed_online=feed_online,
         score=score_summary,
     )
 
@@ -385,7 +394,7 @@ async def build_match_detail(
         if candidate <= match.overs_limit:
             next_over = candidate
 
-    list_item = await build_match_summary_item(db, match)
+    list_item = await build_match_summary_item(db, match, redis=redis)
     paused = bool(await redis.get(f"sim:paused:{match.id}"))
     detail = MatchDetailResponse(
         match=list_item,
@@ -432,7 +441,7 @@ async def build_match_facts_for_ai(db: AsyncSession, match: Match) -> dict[str, 
                 running_wickets += 1
                 wickets_fall.append(
                     {
-                        "over": f"{b.over_number}.{b.ball_in_over}",
+                        "over": f"{max(0, b.over_number - 1)}.{b.ball_in_over}",
                         "player": b.dismissed_player or b.striker,
                         "kind": b.wicket_kind or "out",
                         "bowler": b.bowler,
@@ -762,7 +771,7 @@ async def _finalize_ball_ingestion(
             innings_number=innings_row.innings_number,
             over_number=ball.over_number,
         )
-        if lb_event is not None and not quiet:
+        if lb_event is not None:
             await publish_match_event(redis, match.id, lb_event)
 
     if innings_ended:
@@ -773,7 +782,7 @@ async def _finalize_ball_ingestion(
             innings_row=innings_row,
             innings_balls=updated_balls,
         )
-        if summary is not None and not quiet:
+        if summary is not None:
             await publish_match_event(
                 redis,
                 match.id,
@@ -786,9 +795,6 @@ async def _finalize_ball_ingestion(
                     "model_name": summary.model_name,
                 },
             )
-
-    if quiet:
-        return ball
 
     ball_out = BallOut.model_validate(ball)
     await publish_match_event(
@@ -814,6 +820,9 @@ async def _finalize_ball_ingestion(
             },
         },
     )
+
+    if quiet:
+        return ball
 
     if ball.is_wicket:
         wicket_payload = {

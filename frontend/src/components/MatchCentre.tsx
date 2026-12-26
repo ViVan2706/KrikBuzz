@@ -2,7 +2,7 @@
 
 import * as Tabs from "@radix-ui/react-tabs";
 import { RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -18,6 +18,7 @@ import {
   getExistingPushSubscription,
   isPushSupported,
 } from "@/lib/push";
+import { deriveLiveDetail } from "@/lib/scorecard-client";
 import type {
   Ball,
   ChatMessage,
@@ -26,6 +27,7 @@ import type {
   MatchDetailResponse,
   Prediction,
 } from "@/lib/types";
+import { useNetworkOnline } from "@/lib/use-network-online";
 import { buildMatchWsUrl } from "@/lib/ws";
 import { AdminControlsBar } from "./AdminControlsBar";
 import { AskMatchPanel } from "./AskMatchPanel";
@@ -49,9 +51,11 @@ export function MatchCentre({ matchId }: { matchId: string }) {
   const [myPredictions, setMyPredictions] = useState<Prediction[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [connectionState, setConnectionState] = useState<"live" | "reconnecting" | "offline">(
-    "reconnecting"
-  );
+
+  const networkOnline = useNetworkOnline();
+  const [wsConnected, setWsConnected] = useState(false);
+  const [feedOnline, setFeedOnline] = useState(true);
+
   const [wicketBanner, setWicketBanner] = useState<{ title: string; body: string } | null>(
     null
   );
@@ -62,9 +66,38 @@ export function MatchCentre({ matchId }: { matchId: string }) {
   const [pushStatusNote, setPushStatusNote] = useState<string | null>(null);
 
   const lastSeqRef = useRef<number>(0);
+  const gapAttemptRef = useRef<string | null>(null);
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  const connectionState: "live" | "reconnecting" | "offline" =
+    !networkOnline || !feedOnline ? "offline" : wsConnected ? "live" : "reconnecting";
+
+  const liveDetail = useMemo(
+    () => (detail ? deriveLiveDetail(detail, balls) : null),
+    [detail, balls]
+  );
+
+  useEffect(() => {
+    if (liveDetail) {
+      saveMatchSnapshot(matchId, liveDetail);
+    }
+  }, [matchId, liveDetail]);
 
   const hydrateAll = useCallback(async () => {
     setError(null);
+    if (!networkOnline) {
+      const cachedDetail = loadMatchSnapshot(matchId);
+      const cachedBalls = loadBallsSnapshot(matchId);
+      if (cachedDetail) {
+        setDetail((prev) => prev ?? cachedDetail.detail);
+        const restoredBalls = cachedBalls?.balls ?? [];
+        setBalls((prev) => (prev.length > 0 ? prev : restoredBalls));
+      }
+      setLoading(false);
+      return;
+    }
+
     try {
       const [detailData, ballsData, lbData, chatData] = await Promise.all([
         api.getMatchDetail(matchId),
@@ -73,14 +106,25 @@ export function MatchCentre({ matchId }: { matchId: string }) {
         api.getChat(matchId),
       ]);
       setDetail(detailData);
-      setBalls(ballsData.balls);
+      setFeedOnline(detailData.match.feed_online ?? true);
+      setBalls((prev) => {
+        const bySeq = new Map<number, Ball>();
+        // Keep existing balls only if same match cycle (max seq <= incoming max or incoming empty)
+        const maxIncoming =
+          ballsData.balls.length > 0 ? ballsData.balls[ballsData.balls.length - 1].seq : 0;
+        const maxPrev = prev.length > 0 ? prev[prev.length - 1].seq : 0;
+        if (maxIncoming >= maxPrev) {
+          for (const b of prev) bySeq.set(b.seq, b);
+        }
+        for (const b of ballsData.balls) bySeq.set(b.seq, b);
+        const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+        saveBallsSnapshot(matchId, merged);
+        return merged;
+      });
       setLeaderboard(lbData.entries);
       setChat(chatData);
-      lastSeqRef.current =
-        ballsData.balls.length > 0 ? ballsData.balls[ballsData.balls.length - 1].seq : 0;
 
       saveMatchSnapshot(matchId, detailData);
-      saveBallsSnapshot(matchId, ballsData.balls);
     } catch {
       const cachedDetail = loadMatchSnapshot(matchId);
       const cachedBalls = loadBallsSnapshot(matchId);
@@ -90,18 +134,62 @@ export function MatchCentre({ matchId }: { matchId: string }) {
         setBalls(restoredBalls);
         lastSeqRef.current =
           restoredBalls.length > 0 ? restoredBalls[restoredBalls.length - 1].seq : 0;
-        setConnectionState("offline");
       } else {
         setError("Failed to load match data. Please retry.");
       }
     } finally {
       setLoading(false);
     }
-  }, [matchId]);
+  }, [matchId, networkOnline]);
 
   useEffect(() => {
     void hydrateAll();
   }, [hydrateAll]);
+
+  // Self-healing contiguity guard: keep lastSeqRef at highest contiguous seq and
+  // immediately backfill any missing seq gap if one ever appears.
+  useEffect(() => {
+    if (balls.length === 0) {
+      lastSeqRef.current = 0;
+      gapAttemptRef.current = null;
+      return;
+    }
+    let contiguous = 0;
+    for (const b of balls) {
+      if (b.seq === contiguous + 1) {
+        contiguous = b.seq;
+      } else if (b.seq > contiguous + 1) {
+        break;
+      }
+    }
+    lastSeqRef.current = contiguous;
+
+    const maxSeq = balls[balls.length - 1].seq;
+    if (contiguous < maxSeq && networkOnline) {
+      const gapKey = `${contiguous}:${maxSeq}`;
+      if (gapAttemptRef.current === gapKey) return;
+      gapAttemptRef.current = gapKey;
+
+      api
+        .getBallsSince(matchId, contiguous)
+        .then((res) => {
+          if (res.balls.length === 0) return;
+          setBalls((prev) => {
+            const bySeq = new Map<number, Ball>();
+            for (const b of prev) bySeq.set(b.seq, b);
+            for (const b of res.balls) bySeq.set(b.seq, b);
+            const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+            saveBallsSnapshot(matchId, merged);
+            return merged;
+          });
+        })
+        .catch(() => {
+          gapAttemptRef.current = null;
+        });
+    } else if (contiguous === maxSeq) {
+      gapAttemptRef.current = null;
+    }
+  }, [balls, matchId, networkOnline]);
 
   useEffect(() => {
     if (!user) {
@@ -123,59 +211,107 @@ export function MatchCentre({ matchId }: { matchId: string }) {
       .catch(() => undefined);
   }, []);
 
-  // Reconnecting WebSocket with ?since=<lastSeq> replay
+  // Reconnecting WebSocket with ?since=<lastSeq> replay + 4s heartbeat
   useEffect(() => {
     let closed = false;
     let socket: WebSocket | null = null;
     let retryTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
     let attempt = 0;
+    let lastActivityAt = Date.now();
+
+    function stopHeartbeat() {
+      if (heartbeatTimer !== null) {
+        window.clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    }
 
     function connect() {
       if (closed) return;
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setConnectionState("offline");
+      if (!networkOnline) {
+        setWsConnected(false);
         return;
       }
 
-      setConnectionState("reconnecting");
+      setWsConnected(false);
       const url = buildMatchWsUrl(matchId, lastSeqRef.current);
       socket = new WebSocket(url);
 
       socket.onopen = () => {
         attempt = 0;
-        setConnectionState("live");
+        lastActivityAt = Date.now();
+        setWsConnected(true);
+
+        stopHeartbeat();
+        heartbeatTimer = window.setInterval(() => {
+          if (!socket || socket.readyState !== WebSocket.OPEN) return;
+          if (!networkOnline) {
+            setWsConnected(false);
+            socket.close();
+            return;
+          }
+          if (Date.now() - lastActivityAt > 7500) {
+            setWsConnected(false);
+            socket.close();
+            return;
+          }
+          try {
+            socket.send("ping");
+          } catch {
+            setWsConnected(false);
+            socket.close();
+          }
+        }, 3500);
       };
 
       socket.onmessage = (event) => {
+        lastActivityAt = Date.now();
         try {
           const frame = JSON.parse(event.data);
+          if (frame.type === "pong") {
+            setWsConnected(true);
+            return;
+          }
+
+          if (frame.type === "feed_status") {
+            const online = Boolean(frame.online);
+            setFeedOnline(online);
+            if (online) {
+              void hydrateAll();
+            }
+            return;
+          }
+
           if (frame.type === "snapshot" && frame.detail) {
-            setDetail(frame.detail);
-            saveMatchSnapshot(matchId, frame.detail);
+            const snap = frame.detail as MatchDetailResponse;
+            setDetail(snap);
+            setFeedOnline(snap.match.feed_online ?? true);
+            saveMatchSnapshot(matchId, snap);
             return;
           }
 
           if (frame.type === "ball" && frame.ball) {
             const incoming = frame.ball as Ball;
+            setFeedOnline(true);
             setBalls((prev) => {
               if (prev.some((b) => b.seq === incoming.seq)) return prev;
               const next = [...prev, incoming].sort((a, b) => a.seq - b.seq);
               saveBallsSnapshot(matchId, next);
               return next;
             });
-            if (incoming.seq > lastSeqRef.current) {
-              lastSeqRef.current = incoming.seq;
-            }
-            // Refresh computed detail snapshot quietly on live ball
-            if (!frame.replayed) {
-              api
-                .getMatchDetail(matchId)
-                .then((fresh) => {
-                  setDetail(fresh);
-                  saveMatchSnapshot(matchId, fresh);
-                })
-                .catch(() => undefined);
-            }
+            return;
+          }
+
+          if (frame.type === "replay_complete") {
+            void Promise.all([
+              api.getMatchDetail(matchId).then((fresh) => {
+                setDetail(fresh);
+                setFeedOnline(fresh.match.feed_online ?? true);
+              }),
+              api.getLeaderboard(matchId).then((lb) => setLeaderboard(lb.entries)),
+              api.getChat(matchId).then(setChat),
+            ]).catch(() => undefined);
             return;
           }
 
@@ -200,7 +336,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
 
           if (frame.type === "leaderboard" && Array.isArray(frame.entries)) {
             setLeaderboard(frame.entries as LeaderboardRow[]);
-            if (user) {
+            if (userRef.current) {
               api
                 .getMyPredictions(matchId)
                 .then(setMyPredictions)
@@ -238,9 +374,20 @@ export function MatchCentre({ matchId }: { matchId: string }) {
 
           if (frame.type === "match_reset") {
             lastSeqRef.current = 0;
+            gapAttemptRef.current = null;
             setBalls([]);
             setLeaderboard([]);
             setMyPredictions([]);
+            setDetail((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    summaries: [],
+                    innings: [],
+                    match: { ...prev.match, status: "live", current_innings: 1 },
+                  }
+                : prev
+            );
             void hydrateAll();
           }
         } catch {
@@ -249,37 +396,33 @@ export function MatchCentre({ matchId }: { matchId: string }) {
       };
 
       socket.onclose = () => {
-        if (closed) return;
-        setConnectionState(navigator.onLine ? "reconnecting" : "offline");
-        const delayMs = Math.min(10000, 1000 * 2 ** Math.min(attempt, 3));
+        stopHeartbeat();
+        setWsConnected(false);
+        if (closed || !networkOnline) return;
+        const delayMs = Math.min(8000, 1000 * 2 ** Math.min(attempt, 3));
         attempt += 1;
         retryTimer = window.setTimeout(connect, delayMs);
       };
 
       socket.onerror = () => {
+        setWsConnected(false);
         socket?.close();
       };
     }
 
-    connect();
-
-    const onOnline = () => {
-      if (retryTimer) window.clearTimeout(retryTimer);
+    if (networkOnline) {
       connect();
-    };
-    const onOffline = () => setConnectionState("offline");
-
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
+    } else {
+      setWsConnected(false);
+    }
 
     return () => {
       closed = true;
+      stopHeartbeat();
       if (retryTimer) window.clearTimeout(retryTimer);
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
       socket?.close();
     };
-  }, [matchId, hydrateAll, user]);
+  }, [matchId, hydrateAll, networkOnline]);
 
   async function handleTogglePush() {
     setPushStatusNote(null);
@@ -299,7 +442,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
     );
   }
 
-  if (loading && !detail) {
+  if (loading && !liveDetail) {
     return (
       <div className="min-h-screen bg-[#090d16]">
         <TopBar connectionState={connectionState} />
@@ -311,7 +454,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
     );
   }
 
-  if (error && !detail) {
+  if (error && !liveDetail) {
     return (
       <div className="min-h-screen bg-[#090d16]">
         <TopBar connectionState="offline" />
@@ -335,18 +478,18 @@ export function MatchCentre({ matchId }: { matchId: string }) {
     );
   }
 
-  if (!detail) return null;
+  if (!liveDetail) return null;
 
   const activeInnings =
-    detail.innings.find((i) => i.innings_number === detail.match.current_innings) ??
-    detail.innings[detail.innings.length - 1] ??
+    liveDetail.innings.find((i) => i.innings_number === liveDetail.match.current_innings) ??
+    liveDetail.innings[liveDetail.innings.length - 1] ??
     null;
 
   return (
     <div className="min-h-screen bg-[#090d16]">
       <TopBar connectionState={connectionState} />
       <ScoreboardHeader
-        match={detail.match}
+        match={liveDetail.match}
         activeInnings={activeInnings}
         connectionState={connectionState}
         pushEnabled={pushEnabled}
@@ -381,14 +524,14 @@ export function MatchCentre({ matchId }: { matchId: string }) {
 
         {user?.role === "admin" && (
           <AdminControlsBar
-            matchId={detail.match.id}
-            isDemo={detail.match.is_demo}
-            paused={detail.simulator_paused}
+            matchId={liveDetail.match.id}
+            isDemo={liveDetail.match.is_demo}
+            paused={liveDetail.simulator_paused}
             onSimulated={() => void hydrateAll()}
           />
         )}
 
-        <InningsSummaryBanner summaries={detail.summaries} />
+        <InningsSummaryBanner summaries={liveDetail.summaries} />
 
         {/* Mobile tabbed layout (< lg) */}
         <div className="lg:hidden">
@@ -418,14 +561,14 @@ export function MatchCentre({ matchId }: { matchId: string }) {
               <CommentaryFeed balls={balls} />
             </Tabs.Content>
             <Tabs.Content value="scorecard" className="focus:outline-none">
-              <ScorecardTables innings={detail.innings} />
+              <ScorecardTables innings={liveDetail.innings} />
             </Tabs.Content>
             <Tabs.Content value="predict" className="focus:outline-none">
               <PredictionsPanel
-                matchId={detail.match.id}
-                currentInnings={detail.match.current_innings}
-                nextPredictableOver={detail.next_predictable_over}
-                matchStatus={detail.match.status}
+                matchId={liveDetail.match.id}
+                currentInnings={liveDetail.match.current_innings}
+                nextPredictableOver={liveDetail.next_predictable_over}
+                matchStatus={liveDetail.match.status}
                 myPredictions={myPredictions}
                 leaderboard={leaderboard}
                 onPredicted={(pred) => setMyPredictions((prev) => [...prev, pred])}
@@ -434,7 +577,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
             </Tabs.Content>
             <Tabs.Content value="chat" className="focus:outline-none">
               <FanChatPanel
-                matchId={detail.match.id}
+                matchId={liveDetail.match.id}
                 messages={chat}
                 onSent={(msg) =>
                   setChat((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
@@ -443,7 +586,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
               />
             </Tabs.Content>
             <Tabs.Content value="ask" className="focus:outline-none">
-              <AskMatchPanel matchId={detail.match.id} />
+              <AskMatchPanel matchId={liveDetail.match.id} />
             </Tabs.Content>
           </Tabs.Root>
         </div>
@@ -474,7 +617,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
                 <CommentaryFeed balls={balls} />
               </Tabs.Content>
               <Tabs.Content value="scorecard" className="focus:outline-none">
-                <ScorecardTables innings={detail.innings} />
+                <ScorecardTables innings={liveDetail.innings} />
               </Tabs.Content>
             </Tabs.Root>
           </div>
@@ -507,10 +650,10 @@ export function MatchCentre({ matchId }: { matchId: string }) {
 
               <Tabs.Content value="predict" className="focus:outline-none">
                 <PredictionsPanel
-                  matchId={detail.match.id}
-                  currentInnings={detail.match.current_innings}
-                  nextPredictableOver={detail.next_predictable_over}
-                  matchStatus={detail.match.status}
+                  matchId={liveDetail.match.id}
+                  currentInnings={liveDetail.match.current_innings}
+                  nextPredictableOver={liveDetail.next_predictable_over}
+                  matchStatus={liveDetail.match.status}
                   myPredictions={myPredictions}
                   leaderboard={leaderboard}
                   onPredicted={(pred) => setMyPredictions((prev) => [...prev, pred])}
@@ -519,7 +662,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
               </Tabs.Content>
               <Tabs.Content value="chat" className="focus:outline-none">
                 <FanChatPanel
-                  matchId={detail.match.id}
+                  matchId={liveDetail.match.id}
                   messages={chat}
                   onSent={(msg) =>
                     setChat((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
@@ -528,7 +671,7 @@ export function MatchCentre({ matchId }: { matchId: string }) {
                 />
               </Tabs.Content>
               <Tabs.Content value="ask" className="focus:outline-none">
-                <AskMatchPanel matchId={detail.match.id} />
+                <AskMatchPanel matchId={liveDetail.match.id} />
               </Tabs.Content>
             </Tabs.Root>
           </div>

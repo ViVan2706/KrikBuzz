@@ -59,12 +59,10 @@ export function ScoreboardHeader({
                     : "border-slate-700 bg-slate-800 text-slate-300"
               }`}
             >
-              {connectionState === "offline" ? (
-                <WifiOff className="h-3 w-3" />
+              {connectionState === "live" ? (
+                <Radio className="h-3 w-3 animate-pulse" />
               ) : (
-                <Radio
-                  className={`h-3 w-3 ${connectionState === "live" ? "animate-pulse" : ""}`}
-                />
+                <WifiOff className="h-3 w-3" />
               )}
               {connectionState === "live"
                 ? "Live"

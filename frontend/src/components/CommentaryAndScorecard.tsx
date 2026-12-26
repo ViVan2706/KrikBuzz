@@ -58,7 +58,7 @@ export function CommentaryFeed({ balls }: { balls: Ball[] }) {
           <article key={`${ball.match_id}-${ball.seq}`} className="flex items-start gap-3 p-3.5">
             <div className="flex w-12 shrink-0 flex-col items-center gap-1 pt-0.5">
               <span className="font-mono text-xs font-medium text-slate-400 tabular-nums">
-                {ball.over_number}.{ball.ball_in_over}
+                {Math.max(0, ball.over_number - 1)}.{ball.ball_in_over}
               </span>
               <span
                 className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-mono text-xs font-bold tabular-nums ${badgeStyleForToken(

@@ -120,6 +120,7 @@ export interface MatchListItem {
   overs_limit: number;
   current_innings: number;
   started_at: string | null;
+  feed_online?: boolean;
   score: MatchSummaryScore | null;
 }
 

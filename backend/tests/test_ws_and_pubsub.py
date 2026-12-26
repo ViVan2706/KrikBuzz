@@ -68,6 +68,9 @@ def test_websocket_replay_since_seq_via_testclient(
             assert b3["type"] == "ball" and b3["seq"] == 3 and b3["replayed"] is True
             assert b4["type"] == "ball" and b4["seq"] == 4 and b4["replayed"] is True
 
+            done_frame = json.loads(ws.receive_text())
+            assert done_frame["type"] == "replay_complete" and done_frame["seq"] == 4
+
             ws.send_text("ping")
             pong = json.loads(ws.receive_text())
             assert pong["type"] == "pong"

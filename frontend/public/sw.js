@@ -40,7 +40,16 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(request))
+        .catch(() =>
+          caches.match(request).then(
+            (cached) =>
+              cached ||
+              new Response(JSON.stringify({ detail: "Offline" }), {
+                status: 503,
+                headers: { "Content-Type": "application/json" },
+              })
+          )
+        )
     );
     return;
   }

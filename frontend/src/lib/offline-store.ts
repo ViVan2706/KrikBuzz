@@ -42,8 +42,8 @@ export function loadMatchSnapshot(
 }
 
 export function saveBallsSnapshot(matchId: string, balls: Ball[]): void {
-  // Keep latest 300 balls offline so localStorage stays compact
-  const trimmed = balls.slice(-300);
+  // Keep up to 650 balls offline (covers a full 50-over ODI match cleanly)
+  const trimmed = balls.slice(-650);
   safeSet(ballsKey(matchId), { savedAt: Date.now(), balls: trimmed });
 }
 

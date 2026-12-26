@@ -9,16 +9,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models import Ball, Match
 from app.services.scorecard import ingest_external_ball, reset_demo_match
-from app.services.ws_hub import CommentaryWorker
+from app.services.ws_hub import CommentaryWorker, publish_match_event
 
 logger = logging.getLogger(__name__)
 
 
+async def _set_feed_online(redis: Redis, match: Match, online: bool) -> None:
+    key = f"feed:online:{match.id}"
+    new_val = "1" if online else "0"
+    prev = await redis.get(key)
+    await redis.set(key, new_val, ex=60)
+    if prev != new_val:
+        await redis.delete(f"match:snapshot:{match.id}")
+        await publish_match_event(
+            redis,
+            match.id,
+            {
+                "type": "feed_status",
+                "match_id": str(match.id),
+                "online": online,
+            },
+        )
+
+
 async def fetch_external_balls_since(
-    base_url: str, *, since: int, timeout_seconds: float = 30.0
+    base_url: str, *, since: int, timeout_seconds: float = 5.0
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}/api/balls"
-    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True) as client:
+    timeout = httpx.Timeout(timeout_seconds, connect=2.5)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         resp = await client.get(url, params={"since": since})
         resp.raise_for_status()
         return resp.json()
@@ -52,7 +71,14 @@ async def sync_match_from_external_api(
     )
     local_max_seq = int((await db.scalar(max_seq_stmt)) or 0)
 
-    payload = await fetch_external_balls_since(base_url, since=local_max_seq)
+    try:
+        payload = await fetch_external_balls_since(base_url, since=local_max_seq)
+    except Exception as exc:
+        logger.warning("External feed unreachable for %s: %s", match.slug, exc)
+        await _set_feed_online(redis, match, False)
+        return []
+
+    await _set_feed_online(redis, match, True)
     remote_current_seq = int(payload.get("current_seq", 0))
 
     # If the external simulator looped back or was reset to an earlier seq, reset locally too
@@ -65,7 +91,12 @@ async def sync_match_from_external_api(
         )
         await reset_demo_match(db, redis, match)
         local_max_seq = 0
-        payload = await fetch_external_balls_since(base_url, since=0)
+        try:
+            payload = await fetch_external_balls_since(base_url, since=0)
+        except Exception as exc:
+            logger.warning("External feed reset fetch failed: %s", exc)
+            await _set_feed_online(redis, match, False)
+            return []
 
     incoming: list[dict[str, Any]] = payload.get("balls", [])
     if not incoming:

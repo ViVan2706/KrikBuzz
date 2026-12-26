@@ -121,6 +121,7 @@ class MatchListItem(BaseModel):
     overs_limit: int
     current_innings: int
     started_at: datetime | None
+    feed_online: bool = True
     score: MatchSummaryScore | None = None
 
 

@@ -33,7 +33,10 @@ router = APIRouter(prefix="/api/matches", tags=["matches"])
 
 
 @router.get("", response_model=list[MatchListItem])
-async def list_matches(db: AsyncSession = Depends(get_db)) -> list[MatchListItem]:
+async def list_matches(
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> list[MatchListItem]:
     rows = (
         await db.scalars(
             select(Match).order_by(desc(Match.is_demo), desc(Match.created_at))
@@ -41,7 +44,7 @@ async def list_matches(db: AsyncSession = Depends(get_db)) -> list[MatchListItem
     ).all()
     items: list[MatchListItem] = []
     for match in rows:
-        items.append(await scorecard.build_match_summary_item(db, match))
+        items.append(await scorecard.build_match_summary_item(db, match, redis=redis))
     return items
 
 

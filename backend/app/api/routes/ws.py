@@ -38,10 +38,15 @@ async def match_websocket(
     # Subscribe BEFORE querying Postgres so zero balls are missed in the gap
     queue = hub.register(match_key)
     await websocket.accept()
+    send_lock = asyncio.Lock()
+
+    async def _send_json_text(text: str) -> None:
+        async with send_lock:
+            await websocket.send_text(text)
 
     try:
         detail = await scorecard.build_match_detail(db, redis, match)
-        await websocket.send_text(
+        await _send_json_text(
             json.dumps(
                 {
                     "type": "snapshot",
@@ -63,7 +68,7 @@ async def match_websocket(
         high_water_seq = since
         for b in missed_balls:
             ball_out = BallOut.model_validate(b)
-            await websocket.send_text(
+            await _send_json_text(
                 json.dumps(
                     {
                         "type": "ball",
@@ -91,7 +96,11 @@ async def match_websocket(
                     high_water_seq = max(high_water_seq, int(parsed.get("seq", 0)))
             except Exception:
                 pass
-            await websocket.send_text(raw)
+            await _send_json_text(raw)
+
+        await _send_json_text(
+            json.dumps({"type": "replay_complete", "match_id": match_key, "seq": high_water_seq})
+        )
 
         async def _writer() -> None:
             nonlocal high_water_seq
@@ -109,13 +118,13 @@ async def match_websocket(
                         high_water_seq = seq_val
                 except Exception:
                     pass
-                await websocket.send_text(raw_msg)
+                await _send_json_text(raw_msg)
 
         async def _reader() -> None:
             while True:
                 text = await websocket.receive_text()
                 if text == "ping":
-                    await websocket.send_text(json.dumps({"type": "pong"}))
+                    await _send_json_text(json.dumps({"type": "pong"}))
 
         writer_task = asyncio.create_task(_writer())
         reader_task = asyncio.create_task(_reader())
