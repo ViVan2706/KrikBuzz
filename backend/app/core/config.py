@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "llama-3.1-8b-instant"
     groq_moderation_model: str = "llama-3.1-8b-instant"
+    groq_ball_commentary_mode: Literal["all", "key_events", "off"] = "key_events"
     groq_timeout_seconds: float = 8.0
     vapid_public_key: str = ""
     vapid_private_key: str = ""
@@ -62,6 +63,18 @@ class Settings(BaseSettings):
     seed_admin_password: str = "Admin@KrikBuzz2026!"
     seed_fan_email: str = "fan@krikbuzz.dev"
     seed_fan_password: str = "Fan@KrikBuzz2026!"
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, v: str) -> str:
+        url = v.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+asyncpg://" + url[len("postgres://") :]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+        if url.startswith("postgresql+asyncpg://") and "sslmode=" in url:
+            url = url.replace("sslmode=", "ssl=")
+        return url
 
     @field_validator("jwt_secret_key")
     @classmethod

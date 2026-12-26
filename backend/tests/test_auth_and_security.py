@@ -11,11 +11,22 @@ from app.models import AuditLog
 
 @pytest.mark.asyncio
 async def test_signup_enforces_password_policy_and_fan_role(client: AsyncClient) -> None:
-    weak_resp = await client.post(
+    short_resp = await client.post(
         "/api/auth/signup",
-        json={"email": "weak@example.com", "password": "password", "name": "Weak User"},
+        json={"email": "weak@example.com", "password": "short", "name": "Weak User"},
     )
-    assert weak_resp.status_code == 422
+    assert short_resp.status_code == 422
+
+    simple_resp = await client.post(
+        "/api/auth/signup",
+        json={
+            "email": "simple@example.com",
+            "password": "password123",
+            "name": "Simple User",
+        },
+    )
+    assert simple_resp.status_code == 201
+    assert simple_resp.json()["user"]["role"] == "fan"
 
     ok_resp = await client.post(
         "/api/auth/signup",
@@ -131,7 +142,7 @@ async def test_rbac_enforcement_for_admin_routes(client: AsyncClient) -> None:
     )
     admin_token = admin_login.json()["token"]
     admin_sim = await client.post(
-        "/api/matches/cwc-2023-final/simulate",
+        "/api/matches/demo/simulate",
         headers={"Authorization": f"Bearer {admin_token}"},
         json={"action": "ball", "runs_batter": 4},
     )

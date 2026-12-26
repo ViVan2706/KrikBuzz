@@ -92,13 +92,15 @@ def format_ball_badge(ball: Ball) -> str:
 
 
 async def resolve_match(db: AsyncSession, match_id_or_slug: str) -> Match:
-    """Resolve a match by UUID or slug, raising 404 if missing."""
+    """Resolve a match by UUID, slug, or 'demo' alias, raising 404 if missing."""
     match: Match | None = None
     try:
         parsed_id = uuid.UUID(str(match_id_or_slug))
         match = await db.get(Match, parsed_id)
     except ValueError:
         match = await db.scalar(select(Match).where(Match.slug == match_id_or_slug))
+        if match is None and match_id_or_slug in ("demo", "cwc-2023-final"):
+            match = await db.scalar(select(Match).where(Match.is_demo.is_(True)))
 
     if match is None:
         raise HTTPException(

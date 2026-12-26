@@ -13,7 +13,7 @@ from app.services.scorecard import ingest_ball
 async def test_list_matches_and_balls_since_seq(
     client: AsyncClient, db_session: AsyncSession, fake_redis
 ) -> None:
-    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "demo"))
     assert cwc is not None
     cwc_id = cwc.id
 
@@ -26,7 +26,7 @@ async def test_list_matches_and_balls_since_seq(
     matches_resp = await client.get("/api/matches")
     assert matches_resp.status_code == 200
     matches = matches_resp.json()
-    demo = next(m for m in matches if m["slug"] == "cwc-2023-final")
+    demo = next(m for m in matches if m["slug"] == "demo")
     assert demo["is_demo"] is True
     assert demo["score"]["runs"] == 11
     assert demo["score"]["overs"] == "0.3"
@@ -42,7 +42,7 @@ async def test_list_matches_and_balls_since_seq(
 async def test_deterministic_scorecard_overs_extras_and_idempotency(
     client: AsyncClient, db_session: AsyncSession, fake_redis
 ) -> None:
-    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "demo"))
     assert cwc is not None
     cwc_id = cwc.id
 
@@ -106,17 +106,17 @@ async def test_admin_simulate_actions_next_over_pause_and_reset(client: AsyncCli
     headers = {"Authorization": f"Bearer {login.json()['token']}"}
 
     pause_resp = await client.post(
-        "/api/matches/cwc-2023-final/simulate",
+        "/api/matches/demo/simulate",
         headers=headers,
         json={"action": "pause"},
     )
     assert pause_resp.status_code == 200
 
-    detail = (await client.get("/api/matches/cwc-2023-final")).json()
+    detail = (await client.get("/api/matches/demo")).json()
     assert detail["simulator_paused"] is True
 
     next_over_resp = await client.post(
-        "/api/matches/cwc-2023-final/simulate",
+        "/api/matches/demo/simulate",
         headers=headers,
         json={"action": "next_over"},
     )
@@ -124,13 +124,13 @@ async def test_admin_simulate_actions_next_over_pause_and_reset(client: AsyncCli
     assert len(next_over_resp.json()["emitted_balls"]) >= 6
 
     reset_resp = await client.post(
-        "/api/matches/cwc-2023-final/simulate",
+        "/api/matches/demo/simulate",
         headers=headers,
         json={"action": "reset_demo"},
     )
     assert reset_resp.status_code == 200
 
-    balls_after_reset = (await client.get("/api/matches/cwc-2023-final/balls?since=0")).json()
+    balls_after_reset = (await client.get("/api/matches/demo/balls?since=0")).json()
     assert balls_after_reset["balls"] == []
 
 
@@ -145,7 +145,7 @@ async def test_external_cwc23_feed_sync_innings_transition_and_reset(
     monkeypatch.setattr(
         settings, "feed_api_base_url", "https://cwcfinal23simulatorapi.onrender.com"
     )
-    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "demo"))
     assert cwc is not None
 
     batches = [
@@ -244,7 +244,7 @@ async def test_external_cwc23_feed_sync_innings_transition_and_reset(
     # Wrap-around reset check
     synced3 = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
     assert synced3 == []
-    balls_after = (await client.get("/api/matches/cwc-2023-final/balls?since=0")).json()["balls"]
+    balls_after = (await client.get("/api/matches/demo/balls?since=0")).json()["balls"]
     assert balls_after == []
 
     # Network outage sets feed_online=False on match list/detail
@@ -254,5 +254,5 @@ async def test_external_cwc23_feed_sync_innings_transition_and_reset(
     monkeypatch.setattr(feed_sync, "fetch_external_balls_since", _failing_fetch)
     offline_synced = await feed_sync.sync_match_from_external_api(db_session, fake_redis, cwc)
     assert offline_synced == []
-    detail_offline = (await client.get("/api/matches/cwc-2023-final")).json()
+    detail_offline = (await client.get("/api/matches/demo")).json()
     assert detail_offline["match"]["feed_online"] is False

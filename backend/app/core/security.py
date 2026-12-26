@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,12 +13,6 @@ from app.core.config import get_settings
 
 _ph = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
 
-_UPPER_RE = re.compile(r"[A-Z]")
-_LOWER_RE = re.compile(r"[a-z]")
-_DIGIT_RE = re.compile(r"[0-9]")
-_SPECIAL_RE = re.compile(r"[^A-Za-z0-9\s]")
-
-
 def validate_password_strength(password: str) -> list[str]:
     """Return a list of password policy violations (empty if valid)."""
     errors: list[str] = []
@@ -27,14 +20,8 @@ def validate_password_strength(password: str) -> list[str]:
         errors.append("Password must be at least 8 characters long")
     if len(password) > 128:
         errors.append("Password must be at most 128 characters long")
-    if not _UPPER_RE.search(password):
-        errors.append("Password must include at least one uppercase letter")
-    if not _LOWER_RE.search(password):
-        errors.append("Password must include at least one lowercase letter")
-    if not _DIGIT_RE.search(password):
-        errors.append("Password must include at least one digit")
-    if not _SPECIAL_RE.search(password):
-        errors.append("Password must include at least one special character")
+    if password and not password.strip():
+        errors.append("Password cannot be only whitespace")
     return errors
 
 

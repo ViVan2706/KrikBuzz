@@ -21,7 +21,7 @@ async def test_predictions_auto_lock_and_over_scoring_leaderboard(
 ) -> None:
     settings = get_settings()
     fan_headers = await _login_headers(client, settings.seed_fan_email, settings.seed_fan_password)
-    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "demo"))
     assert cwc is not None
     cwc_id = cwc.id
 
@@ -78,7 +78,7 @@ async def test_chat_moderation_422_and_rate_limit_429(
     fan_headers = await _login_headers(client, settings.seed_fan_email, settings.seed_fan_password)
 
     abuse_resp = await client.post(
-        "/api/matches/cwc-2023-final/chat",
+        "/api/matches/demo/chat",
         headers=fan_headers,
         json={"text": "You are such a bastard"},
     )
@@ -92,7 +92,7 @@ async def test_chat_moderation_422_and_rate_limit_429(
     monkeypatch.setattr(groq_ai, "moderate_chat_message", _mock_mod)
 
     ai_block = await client.post(
-        "/api/matches/cwc-2023-final/chat",
+        "/api/matches/demo/chat",
         headers=fan_headers,
         json={"text": "toxic insult"},
     )
@@ -101,21 +101,21 @@ async def test_chat_moderation_422_and_rate_limit_429(
 
     for i in range(3):
         ok_msg = await client.post(
-            "/api/matches/cwc-2023-final/chat",
+            "/api/matches/demo/chat",
             headers=fan_headers,
             json={"text": f"What a shot #{i}!"},
         )
         assert ok_msg.status_code == 201
 
     rate_limited = await client.post(
-        "/api/matches/cwc-2023-final/chat",
+        "/api/matches/demo/chat",
         headers=fan_headers,
         json={"text": "Message #6 too fast"},
     )
     assert rate_limited.status_code == 429
     assert "Retry-After" in rate_limited.headers
 
-    history = await client.get("/api/matches/cwc-2023-final/chat")
+    history = await client.get("/api/matches/demo/chat")
     assert history.status_code == 200
     assert len(history.json()) == 3
 
@@ -124,7 +124,7 @@ async def test_chat_moderation_422_and_rate_limit_429(
 async def test_grounded_ask_the_match_and_innings_end_summary(
     client: AsyncClient, db_session: AsyncSession, fake_redis
 ) -> None:
-    cwc = await db_session.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+    cwc = await db_session.scalar(select(Match).where(Match.slug == "demo"))
     assert cwc is not None
     cwc_id = cwc.id
 
@@ -132,7 +132,7 @@ async def test_grounded_ask_the_match_and_innings_end_summary(
         await ingest_ball(db_session, fake_redis, match_id=cwc_id, runs_batter=runs)
 
     top_scorer_resp = await client.post(
-        "/api/matches/cwc-2023-final/ask",
+        "/api/matches/demo/ask",
         json={"question": "Who is the top scorer?"},
     )
     assert top_scorer_resp.status_code == 200
@@ -140,7 +140,7 @@ async def test_grounded_ask_the_match_and_innings_end_summary(
     assert "10" in top_scorer_resp.json()["answer"]
 
     missing_over_resp = await client.post(
-        "/api/matches/cwc-2023-final/ask",
+        "/api/matches/demo/ask",
         json={"question": "What happened in over 4?"},
     )
     assert missing_over_resp.status_code == 200
@@ -152,7 +152,7 @@ async def test_grounded_ask_the_match_and_innings_end_summary(
         client, settings.seed_admin_email, settings.seed_admin_password
     )
     end_resp = await client.post(
-        "/api/matches/cwc-2023-final/simulate",
+        "/api/matches/demo/simulate",
         headers=admin_headers,
         json={"action": "end_innings"},
     )
@@ -188,3 +188,46 @@ async def test_grounded_ask_the_match_and_innings_end_summary(
         }
     )
     assert isinstance(line, str) and len(line) > 5 and "\n" not in line
+
+
+@pytest.mark.asyncio
+async def test_ball_commentary_mode_respects_quota_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def _fake_groq_chat(**kwargs: object) -> str:
+        calls.append(str(kwargs.get("model")))
+        return "Cracking shot through the covers for four!"
+
+    monkeypatch.setattr(groq_ai, "_call_groq_chat", _fake_groq_chat)
+
+    dot_ball = {
+        "over_number": 0,
+        "ball_in_over": 1,
+        "legal_ball": True,
+        "striker": "RG Sharma",
+        "non_striker": "Shubman Gill",
+        "bowler": "MA Starc",
+        "runs_batter": 0,
+        "extras_type": None,
+        "extras_runs": 0,
+        "is_wicket": False,
+    }
+    four_ball = {**dot_ball, "ball_in_over": 2, "runs_batter": 4}
+
+    settings = groq_ai.get_settings()
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+
+    monkeypatch.setattr(settings, "groq_ball_commentary_mode", "off")
+    await groq_ai.generate_ball_commentary(four_ball)
+    assert len(calls) == 0
+
+    monkeypatch.setattr(settings, "groq_ball_commentary_mode", "key_events")
+    await groq_ai.generate_ball_commentary(dot_ball)
+    assert len(calls) == 0
+    boundary_line = await groq_ai.generate_ball_commentary(four_ball)
+    assert len(calls) == 1
+    assert "four" in boundary_line.lower()
+
+    monkeypatch.setattr(settings, "groq_ball_commentary_mode", "all")
+    await groq_ai.generate_ball_commentary(dot_ball)
+    assert len(calls) == 2

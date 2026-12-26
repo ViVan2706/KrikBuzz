@@ -42,11 +42,16 @@ async def seed_database(db: AsyncSession) -> None:
             )
         )
 
-    # Seed 2023 ICC Cricket World Cup Final (populated from external CWC23 feed API)
-    cwc_match = await db.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
-    if cwc_match is None:
+    # Seed 2023 ICC Cricket World Cup Final with slug "demo"
+    cwc_match = await db.scalar(
+        select(Match).where(Match.slug.in_(["demo", "cwc-2023-final"]))
+    )
+    if cwc_match is not None:
+        if cwc_match.slug != "demo":
+            cwc_match.slug = "demo"
+    else:
         cwc_match = Match(
-            slug="cwc-2023-final",
+            slug="demo",
             title="ICC Cricket World Cup 2023 Final — India vs Australia",
             format="ODI",
             team_a="India",

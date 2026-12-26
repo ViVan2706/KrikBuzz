@@ -34,7 +34,7 @@ def test_websocket_replay_since_seq_via_testclient(
         maker = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False)
         async with maker() as s:
             await seed_database(s)
-            cwc = await s.scalar(select(Match).where(Match.slug == "cwc-2023-final"))
+            cwc = await s.scalar(select(Match).where(Match.slug == "demo"))
             assert cwc is not None
             for r in (4, 0, 6, 1):
                 await ingest_ball(s, fake_redis, match_id=cwc.id, runs_batter=r)
@@ -59,7 +59,7 @@ def test_websocket_replay_since_seq_via_testclient(
     app.dependency_overrides[get_db] = _override_db
 
     with TestClient(app) as tc:
-        with tc.websocket_connect("/ws?matchId=cwc-2023-final&since=2") as ws:
+        with tc.websocket_connect("/ws?matchId=demo&since=2") as ws:
             snap = json.loads(ws.receive_text())
             assert snap["type"] == "snapshot"
 

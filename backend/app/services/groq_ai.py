@@ -170,7 +170,15 @@ async def moderate_chat_message(text: str) -> tuple[bool, str | None]:
 async def generate_ball_commentary(ball_data: dict[str, Any]) -> str:
     """Generate a crisp 1-line commentary strictly from this single ball's data."""
     settings = get_settings()
-    if not settings.groq_api_key:
+    mode = settings.groq_ball_commentary_mode
+    is_key_event = bool(
+        ball_data.get("is_wicket") or int(ball_data.get("runs_batter", 0)) >= 4
+    )
+    if (
+        not settings.groq_api_key
+        or mode == "off"
+        or (mode == "key_events" and not is_key_event)
+    ):
         return _deterministic_ball_commentary(ball_data)
 
     ball_json = json.dumps(

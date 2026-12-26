@@ -162,7 +162,7 @@ export function AuthDialog({ open, onOpenChange }: AuthDialogProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={
-                  mode === "signup" ? "Min 8 chars, Aa1!" : "Enter your password"
+                  mode === "signup" ? "At least 8 characters" : "Enter your password"
                 }
                 className="w-full rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
               />
